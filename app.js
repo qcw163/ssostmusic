@@ -1,0 +1,1149 @@
+'use strict';
+
+/* ---------------- 常量 ---------------- */
+
+const EXAMPLES = {
+  apple: 'https://music.apple.com/us/album/after-hours/1518220450',
+  deezer: 'https://www.deezer.com/album/302127',
+  qq: 'https://y.qq.com/n/ryqq/albumDetail/0041WVfh2vtlJE',
+};
+
+const PLACEHOLDER =
+  'data:image/svg+xml;charset=utf-8,' +
+  encodeURIComponent(
+    '<svg xmlns="http://www.w3.org/2000/svg" width="600" height="600">' +
+      '<rect width="100%" height="100%" fill="#eef0f9"/>' +
+      '<text x="50%" y="50%" dominant-baseline="middle" text-anchor="middle" ' +
+      'font-family="sans-serif" font-size="30" fill="#9299ad">No Cover</text></svg>'
+  );
+
+const CORS_PROXIES = [
+  { name: 'AllOrigins', build: (url) => `https://api.allorigins.win/raw?url=${encodeURIComponent(url)}` },
+  { name: 'CorsProxy', build: (url) => `https://corsproxy.io/?${encodeURIComponent(url)}` },
+  { name: 'CodeTabs', build: (url) => `https://api.codetabs.com/v1/proxy?quest=${encodeURIComponent(url)}` },
+];
+
+const PLATFORM_LABELS = {
+  apple_music: 'Apple Music',
+  deezer: 'Deezer',
+  qq: 'QQ 音乐',
+};
+
+let currentJson = '';
+let currentData = null;
+
+/* ---------------- DOM ---------------- */
+
+const linkForm = document.getElementById('link-form');
+const searchForm = document.getElementById('search-form');
+const urlInput = document.getElementById('url-input');
+const keywordInput = document.getElementById('keyword-input');
+const platformSelect = document.getElementById('platform-select');
+const appleRegion = document.getElementById('apple-region');
+const selfTestButton = document.getElementById('self-test');
+const diagnostics = document.getElementById('diagnostics');
+const errorBox = document.getElementById('error-box');
+const searchResults = document.getElementById('search-results');
+const searchSummary = document.getElementById('search-summary');
+const searchWarnings = document.getElementById('search-warnings');
+const candidateGrid = document.getElementById('candidate-grid');
+const result = document.getElementById('result');
+const platformBadge = document.getElementById('platform-badge');
+const dataLevel = document.getElementById('data-level');
+const externalLink = document.getElementById('external-link');
+const cover = document.getElementById('cover');
+const albumTitle = document.getElementById('album-title');
+const albumArtist = document.getElementById('album-artist');
+const metaGrid = document.getElementById('meta-grid');
+const warningsBox = document.getElementById('warnings');
+const trackList = document.getElementById('track-list');
+const trackCountLabel = document.getElementById('track-count-label');
+const jsonOutput = document.getElementById('json-output');
+const copyButton = document.getElementById('copy-json');
+const copyIsrcButton = document.getElementById('copy-isrc');
+const copyUrlButton = document.getElementById('copy-url');
+const copyTracksButton = document.getElementById('copy-tracks');
+
+/* ---------------- 通用工具 ---------------- */
+
+function pad(value) {
+  return String(value).padStart(2, '0');
+}
+
+function formatDuration(ms) {
+  if (!ms || ms <= 0) return '—';
+  const total = Math.floor(Number(ms) / 1000);
+  const hours = Math.floor(total / 3600);
+  const minutes = Math.floor((total % 3600) / 60);
+  const seconds = total % 60;
+  return hours ? `${hours}:${pad(minutes)}:${pad(seconds)}` : `${minutes}:${pad(seconds)}`;
+}
+
+function formatDate(value) {
+  if (!value) return null;
+  const text = String(value);
+  if (/^\d{4}$/.test(text)) return text;
+  const date = new Date(text);
+  if (Number.isNaN(date.getTime())) return text;
+  return `${date.getFullYear()}-${pad(date.getMonth() + 1)}-${pad(date.getDate())}`;
+}
+
+function upscaleArtwork(url, size = 600) {
+  if (!url) return null;
+  return String(url).replace(/\/\d+x\d+bb\.(jpg|png)/i, `/${size}x${size}bb.$1`);
+}
+
+function setCover(image, src, alt) {
+  image.onerror = () => {
+    image.onerror = null;
+    image.src = PLACEHOLDER;
+  };
+  image.src = src || PLACEHOLDER;
+  image.alt = alt || '专辑封面';
+}
+
+function baseResult(platform, id, url, warnings = []) {
+  return {
+    platform,
+    platformLabel: PLATFORM_LABELS[platform] || platform,
+    id,
+    url,
+    title: null,
+    artist: null,
+    releaseDate: null,
+    year: null,
+    artwork: null,
+    genre: null,
+    label: null,
+    copyright: null,
+    trackCount: null,
+    durationMs: null,
+    tracks: [],
+    dataLevel: null,
+    sourceApis: [],
+    warnings,
+    fetchedAt: new Date().toISOString(),
+  };
+}
+
+function finalizeResult(result) {
+  if (result.releaseDate) {
+    const match = String(result.releaseDate).match(/\b(19|20)\d{2}\b/);
+    result.year = match ? Number(match[0]) : null;
+  }
+  return result;
+}
+
+function showError(message) {
+  errorBox.textContent = message;
+  errorBox.hidden = false;
+}
+
+function clearError() {
+  errorBox.textContent = '';
+  errorBox.hidden = true;
+}
+
+function setBusy(isBusy) {
+  document.querySelectorAll('.primary-button').forEach((button) => {
+    button.disabled = isBusy;
+  });
+}
+
+function renderWarningList(container, warnings) {
+  container.replaceChildren();
+  if (!warnings || !warnings.length) {
+    container.hidden = true;
+    return;
+  }
+  const title = document.createElement('strong');
+  title.textContent = '提示：';
+  const list = document.createElement('ul');
+  warnings.forEach((message) => {
+    const item = document.createElement('li');
+    item.textContent = message;
+    list.appendChild(item);
+  });
+  container.append(title, list);
+  container.hidden = false;
+}
+
+/* ---------------- 网络请求：按平台选择最可靠的路径 ---------------- */
+
+async function fetchJson(url, timeout = 8000) {
+  const controller = new AbortController();
+  const timer = setTimeout(() => controller.abort(), timeout);
+  try {
+    const response = await fetch(url, { signal: controller.signal });
+    const text = await response.text();
+    let data;
+    try {
+      data = JSON.parse(text);
+    } catch {
+      throw new Error(`接口返回非 JSON（HTTP ${response.status}）`);
+    }
+    if (!response.ok) {
+      const message = data?.error?.message || data?.error || data?.message || `HTTP ${response.status}`;
+      throw new Error(typeof message === 'string' ? message : JSON.stringify(message));
+    }
+    return data;
+  } finally {
+    clearTimeout(timer);
+  }
+}
+
+async function fetchViaProxies(url) {
+  const failures = [];
+  try {
+    return await fetchJson(url);
+  } catch (error) {
+    failures.push(`直连：${error.message}`);
+  }
+
+  for (const proxy of CORS_PROXIES) {
+    try {
+      return await fetchJson(proxy.build(url));
+    } catch (error) {
+      failures.push(`${proxy.name}：${error.message}`);
+    }
+  }
+  throw new Error(failures.join('；'));
+}
+
+function jsonp(url, param = 'callback', timeout = 15000) {
+  return new Promise((resolve, reject) => {
+    const callbackName = `__albumCb_${Math.random().toString(36).slice(2)}${Date.now()}`;
+    const script = document.createElement('script');
+    let settled = false;
+
+    const cleanup = () => {
+      clearTimeout(timer);
+      delete window[callbackName];
+      script.remove();
+    };
+    const finish = (error, data) => {
+      if (settled) return;
+      settled = true;
+      cleanup();
+      if (error) reject(error);
+      else resolve(data);
+    };
+    const timer = setTimeout(() => finish(new Error('JSONP 回调超时')), timeout);
+
+    window[callbackName] = (data) => finish(null, data);
+    script.onerror = () => finish(new Error('脚本加载失败'));
+
+    const separator = url.includes('?') ? '&' : '?';
+    script.src = `${url}${separator}${param}=${encodeURIComponent(callbackName)}`;
+    document.head.appendChild(script);
+  });
+}
+
+function checkApiError(data) {
+  if (data?.error) {
+    const error = data.error;
+    throw new Error(error.message || `接口错误 ${error.code || error.status || ''}`);
+  }
+  return data;
+}
+
+/* ---------------- Deezer ---------------- */
+
+async function deezerRequest(path, timeout = 10000) {
+  const plainUrl = `https://api.deezer.com${path}`;
+  const separator = path.includes('?') ? '&' : '?';
+  const jsonpUrl = `${plainUrl}${separator}output=jsonp`;
+  try {
+    // Deezer API 不支持 CORS，但原生支持 JSONP；浏览器里这条路径最可靠。
+    return checkApiError(await jsonp(jsonpUrl, 'callback', timeout));
+  } catch (jsonpError) {
+    try {
+      return checkApiError(await fetchViaProxies(plainUrl));
+    } catch (fetchError) {
+      throw new Error(`JSONP 失败（${jsonpError.message}）；代理也失败（${fetchError.message}）`);
+    }
+  }
+}
+
+function normalizeDeezerCandidate(album) {
+  return {
+    platform: 'deezer',
+    id: String(album.id),
+    title: album.title || '未命名专辑',
+    artist: album.artist?.name || null,
+    year: (album.release_date || '').slice(0, 4) || null,
+    artwork: album.cover_medium || album.cover || null,
+    url: album.link || `https://www.deezer.com/album/${album.id}`,
+  };
+}
+
+const ZH_S2T_MAP = {
+  '杰': '傑', '伦': '倫', '陈': '陳', '叶': '葉', '国': '國', '华': '華', '荣': '榮',
+  '邓': '鄧', '刘': '劉', '张': '張', '学': '學', '孙': '孫', '静': '靜', '苏': '蘇',
+  '绿': '綠', '谦': '謙', '泽': '澤', '鹏': '鵬', '飞': '飛', '风': '風', '云': '雲',
+  '乐': '樂', '爱': '愛', '听': '聽', '见': '見', '说': '說', '话': '話', '语': '語',
+  '台': '臺', '湾': '灣', '韩': '韓', '时': '時', '间': '間', '后': '後', '来': '來',
+  '这': '這', '为': '為', '么': '麼', '们': '們', '个': '個', '丽': '麗', '梦': '夢',
+  '红': '紅', '黄': '黃', '蓝': '藍', '书': '書', '页': '頁', '网': '網', '视': '視',
+  '剧': '劇', '电': '電', '动': '動', '画': '畫', '游': '遊', '戏': '戲', '专': '專',
+  '辑': '輯', '录': '錄', '声': '聲', '满': '滿', '亲': '親', '关': '關', '东': '東',
+  '马': '馬', '龙': '龍', '齐': '齊', '亚': '亞', '长': '長', '门': '門', '问': '問',
+  '闻': '聞', '队': '隊', '阳': '陽', '阴': '陰', '宝': '寶', '钟': '鐘', '银': '銀',
+  '铁': '鐵', '铜': '銅', '钱': '錢', '错': '錯', '锋': '鋒', '镜': '鏡', '难': '難',
+  '饭': '飯', '饮': '飲', '馆': '館', '验': '驗', '惊': '驚', '怀': '懷', '变': '變',
+  '恋': '戀', '战': '戰', '户': '戶', '艺': '藝', '辉': '輝', '煌': '煌', '颖': '穎',
+  '玺': '璽', '婕': '婕', '儿': '兒', '妆': '妝', '台': '臺', '岁': '歲', '炽': '熾', '热': '熱',
+};
+
+const ARTIST_ALIASES = {
+  '周杰伦': 'Jay Chou', '周杰倫': 'Jay Chou', '周傑倫': 'Jay Chou', 'jay chou': 'Jay Chou',
+  '林俊杰': 'JJ Lin', '林俊傑': 'JJ Lin',
+  '陈奕迅': 'Eason Chan', '陳奕迅': 'Eason Chan',
+  '蔡依林': 'Jolin Tsai', '王力宏': 'Leehom Wang',
+  '张惠妹': 'A-Mei', '張惠妹': 'A-Mei',
+  '孙燕姿': 'Stefanie Sun', '孫燕姿': 'Stefanie Sun',
+  '梁静茹': 'Fish Leong', '梁靜茹': 'Fish Leong',
+  '五月天': 'Mayday', '苏打绿': 'Sodagreen', '蘇打綠': 'Sodagreen',
+  '邓紫棋': 'G.E.M.', '鄧紫棋': 'G.E.M.', 'g.e.m.': 'G.E.M.',
+  '李荣浩': 'Li Ronghao', '李榮浩': 'Li Ronghao',
+  '薛之谦': 'Joker Xue', '薛之謙': 'Joker Xue',
+  '毛不易': 'Mao Buyi', '华晨宇': 'Hua Chenyu', '華晨宇': 'Hua Chenyu',
+  '张艺兴': 'Lay Zhang', '張藝興': 'Lay Zhang',
+  '鹿晗': 'Lu Han', '易烊千玺': 'Jackson Yee', '易烊千璽': 'Jackson Yee',
+  '王一博': 'Wang Yibo', '肖战': 'Xiao Zhan', '肖戰': 'Xiao Zhan',
+  '刀郎': 'Dao Lang', '凤凰传奇': 'Phoenix Legend', '鳳凰傳奇': 'Phoenix Legend',
+  '刘德华': 'Andy Lau', '劉德華': 'Andy Lau',
+  '张学友': 'Jacky Cheung', '張學友': 'Jacky Cheung',
+  '张国荣': 'Leslie Cheung', '張國榮': 'Leslie Cheung',
+  '梅艳芳': 'Anita Mui', '梅艷芳': 'Anita Mui',
+  '容祖儿': 'Joey Yung', '容祖兒': 'Joey Yung',
+  '谢霆锋': 'Nicholas Tse', '謝霆鋒': 'Nicholas Tse',
+  '任贤齐': 'Richie Jen', '任賢齊': 'Richie Jen',
+  '伍佰': 'Wu Bai', 'Beyond': 'Beyond',
+};
+
+function toTraditional(text) {
+  return String(text || '').split('').map((char) => ZH_S2T_MAP[char] || char).join('');
+}
+
+function deezerQueryVariants(keyword) {
+  const original = String(keyword || '').trim();
+  const traditional = toTraditional(original);
+  const variants = [];
+  const add = (value) => {
+    const text = String(value || '').trim();
+    if (text && !variants.includes(text)) variants.push(text);
+  };
+
+  const searchText = traditional.toLowerCase();
+  Object.keys(ARTIST_ALIASES)
+    .sort((a, b) => b.length - a.length)
+    .forEach((key) => {
+      if (searchText.includes(key.toLowerCase())) add(ARTIST_ALIASES[key]);
+    });
+  add(traditional);
+  add(original);
+  return variants;
+}
+
+async function searchDeezer(keyword) {
+  let lastError = null;
+  for (const variant of deezerQueryVariants(keyword)) {
+    try {
+      const data = await deezerRequest(`/search/album?q=${encodeURIComponent(variant)}&limit=12`);
+      const items = (data.data || []).map(normalizeDeezerCandidate);
+      if (items.length) return items;
+    } catch (error) {
+      lastError = error;
+    }
+  }
+  if (lastError) throw lastError;
+  return [];
+}
+
+async function parseDeezerUrl(url) {
+  const match = url.pathname.match(/\/album\/(\d+)(?:\/|$)/);
+  if (!match) throw new Error('没有从这个 Deezer 链接中识别出专辑 ID');
+  const id = match[1];
+  const result = baseResult('deezer', id, `https://www.deezer.com/album/${id}`);
+  result.sourceApis.push('Deezer API');
+
+  const album = await deezerRequest(`/album/${id}`);
+  result.title = album.title || null;
+  result.artist = album.artist?.name || null;
+  result.releaseDate = album.release_date || null;
+  result.artwork = album.cover_xl || album.cover_big || album.cover_medium || album.cover || null;
+  result.genre = album.genres?.data?.map((item) => item.name).join(' / ') || null;
+  result.label = album.label || null;
+  result.copyright = album.copyright || null;
+  result.trackCount = Number(album.nb_tracks) || null;
+  result.durationMs = album.duration ? Number(album.duration) * 1000 : null;
+  result.url = album.link || result.url;
+
+  let tracks = [];
+  let next = `/album/${id}/tracks?limit=100`;
+  let pages = 0;
+  try {
+    while (next && pages < 5) {
+      const path = next.startsWith('http') ? next.replace('https://api.deezer.com', '') : next;
+      const page = await deezerRequest(path);
+      tracks.push(...(page.data || []));
+      next = page.next || null;
+      pages += 1;
+    }
+  } catch (error) {
+    result.warnings.push(`曲目列表获取失败：${error.message}`);
+  }
+
+  result.tracks = tracks.map((track, index) => ({
+    position: Number(track.track_position ?? index + 1),
+    title: track.title || track.title_version || '未命名曲目',
+    artist: track.artist?.name || album.artist?.name || null,
+    durationMs: track.duration ? Number(track.duration) * 1000 : null,
+    previewUrl: track.preview || null,
+    isrc: track.isrc || null,
+    id: track.id ? String(track.id) : null,
+  }));
+  result.trackCount = result.trackCount || result.tracks.length || null;
+  result.dataLevel = '完整（Deezer 开放 API）';
+  const missingIsrc = result.tracks.filter((track) => !track.isrc).length;
+  if (missingIsrc) result.warnings.push(`${missingIsrc} 首曲目没有返回 ISRC。`);
+  return finalizeResult(result);
+}
+
+/* ---------------- ISRC 补齐 ---------------- */
+
+function normalizeMatchText(value) {
+  return String(value || '')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .toLowerCase()
+    .replace(/[^\p{L}\p{N}]+/gu, ' ')
+    .trim();
+}
+
+function trackMatchScore(targetTitle, targetArtist, candidateTitle, candidateArtist) {
+  const title = normalizeMatchText(targetTitle);
+  const candidate = normalizeMatchText(candidateTitle);
+  const artist = normalizeMatchText(targetArtist);
+  const candidateArtistName = normalizeMatchText(candidateArtist);
+  let score = 0;
+  if (title && candidate) {
+    if (title === candidate) score += 6;
+    else if (candidate.includes(title) || title.includes(candidate)) score += 3;
+  }
+  if (artist && candidateArtistName) {
+    if (artist === candidateArtistName) score += 4;
+    else if (candidateArtistName.includes(artist) || artist.includes(candidateArtistName)) score += 2;
+  }
+  return score;
+}
+
+const isrcCache = new Map();
+
+async function lookupIsrc(title, artist) {
+  const query = [artist, title].filter(Boolean).join(' ');
+  if (!query) return null;
+  const cacheKey = `${normalizeMatchText(artist)}|${normalizeMatchText(title)}`;
+  if (isrcCache.has(cacheKey)) return isrcCache.get(cacheKey);
+
+  try {
+    const data = await deezerRequest(`/search/track?q=${encodeURIComponent(query)}&limit=5`, 7000);
+    let best = null;
+    let bestScore = 0;
+    (data.data || []).forEach((item) => {
+      if (!item.isrc) return;
+      const score = trackMatchScore(title, artist, item.title, item.artist?.name);
+      if (score > bestScore) {
+        bestScore = score;
+        best = item;
+      }
+    });
+    const isrc = bestScore >= 5 ? best.isrc : null;
+    isrcCache.set(cacheKey, isrc);
+    return isrc;
+  } catch {
+    isrcCache.set(cacheKey, null);
+    return null;
+  }
+}
+
+async function enrichIsrc(tracks, albumArtist) {
+  const queue = tracks.filter((track) => !track.isrc);
+  if (!queue.length) return;
+  const workers = Array.from({ length: 4 }, async () => {
+    while (queue.length) {
+      const track = queue.shift();
+      track.isrc = await lookupIsrc(track.title, track.artist || albumArtist);
+    }
+  });
+  await Promise.all(workers);
+}
+
+/* ---------------- Apple Music / iTunes ---------------- */
+
+async function appleRequest(url) {
+  try {
+    // iTunes API 返回 Access-Control-Allow-Origin: *，优先直连。
+    return checkApiError(await fetchJson(url));
+  } catch (fetchError) {
+    const failures = [`直连：${fetchError.message}`];
+    try {
+      return checkApiError(await jsonp(url, 'callback', 8000));
+    } catch (jsonpError) {
+      failures.push(`JSONP：${jsonpError.message}`);
+    }
+    for (const proxy of CORS_PROXIES) {
+      try {
+        return checkApiError(await fetchJson(proxy.build(url)));
+      } catch (error) {
+        failures.push(`${proxy.name}：${error.message}`);
+      }
+    }
+    throw new Error(failures.join('；'));
+  }
+}
+
+function normalizeAppleCandidate(album) {
+  return {
+    platform: 'apple_music',
+    id: String(album.collectionId),
+    title: album.collectionName || '未命名专辑',
+    artist: album.artistName || null,
+    year: (album.releaseDate || '').slice(0, 4) || null,
+    artwork: upscaleArtwork(album.artworkUrl100, 300),
+    url: album.collectionViewUrl || `https://music.apple.com/us/album/${album.collectionId}`,
+  };
+}
+
+async function searchApple(keyword, country = 'us') {
+  const params = new URLSearchParams({
+    term: keyword,
+    entity: 'album',
+    limit: '12',
+    country,
+    media: 'music',
+  });
+  const data = await appleRequest(`https://itunes.apple.com/search?${params.toString()}`);
+  return (data.results || []).map(normalizeAppleCandidate);
+}
+
+function extractAppleId(url) {
+  const parts = url.pathname.split('/').filter(Boolean);
+  const albumIndex = parts.findIndex((part) => part.toLowerCase() === 'album');
+  let id = null;
+  if (albumIndex >= 0) {
+    id = parts.slice(albumIndex + 1).find((part) => /^\d+$/.test(part)) || null;
+  }
+  if (!id && url.searchParams.get('i')) id = url.searchParams.get('i');
+  return id;
+}
+
+function buildLookupUrl(id, country, withSongs) {
+  const params = new URLSearchParams({ id: String(id), country, media: 'music' });
+  if (withSongs) {
+    params.set('entity', 'song');
+    params.set('limit', '200');
+  }
+  return `https://itunes.apple.com/lookup?${params.toString()}`;
+}
+
+async function parseAppleUrl(url) {
+  const id = extractAppleId(url);
+  if (!id) throw new Error('没有从这个 Apple Music 链接中识别出专辑 ID');
+
+  const parts = url.pathname.split('/').filter(Boolean);
+  const hasRegion = /^[a-z]{2}$/i.test(parts[0] || '') && parts[0].toLowerCase() !== 'album';
+  const country = hasRegion ? parts[0].toLowerCase() : (appleRegion?.value || 'us');
+
+  const result = baseResult('apple_music', id, url.toString());
+  result.sourceApis.push('iTunes Search API');
+
+  let lookup = await appleRequest(buildLookupUrl(id, country, true));
+  let collection = lookup.results?.find((item) => item.wrapperType === 'collection');
+  let songs = (lookup.results || []).filter((item) => item.wrapperType === 'track' && item.kind === 'song');
+
+  if (!collection) {
+    const track = songs[0] || lookup.results?.find((item) => item.wrapperType === 'track');
+    if (track?.collectionId) {
+      lookup = await appleRequest(buildLookupUrl(track.collectionId, country, true));
+      collection = lookup.results?.find((item) => item.wrapperType === 'collection');
+      songs = (lookup.results || []).filter((item) => item.wrapperType === 'track' && item.kind === 'song');
+      result.id = String(track.collectionId);
+    }
+  }
+
+  if (!collection && !lookup.results?.length) {
+    lookup = await appleRequest(buildLookupUrl(id, country, false));
+    collection = lookup.results?.find((item) => item.wrapperType === 'collection');
+  }
+
+  if (!collection && !lookup.results?.length && country !== 'us') {
+    result.warnings.push(`${country} 区没有找到结果，已尝试美区。`);
+    lookup = await appleRequest(buildLookupUrl(id, 'us', true));
+    collection = lookup.results?.find((item) => item.wrapperType === 'collection');
+    songs = (lookup.results || []).filter((item) => item.wrapperType === 'track' && item.kind === 'song');
+  }
+
+  const source = collection || songs[0];
+  if (!source) throw new Error('iTunes Search API 没有找到该专辑，可能是区域限制或链接无效');
+
+  result.title = source.collectionName || source.trackName || null;
+  result.artist = source.artistName || null;
+  result.releaseDate = source.releaseDate || null;
+  result.artwork = upscaleArtwork(source.artworkUrl100 || songs[0]?.artworkUrl100, 600);
+  result.genre = source.primaryGenreName || null;
+  result.copyright = source.copyright || null;
+  result.url = collection?.collectionViewUrl || result.url;
+  result.trackCount = Number(collection?.trackCount) || songs.length || null;
+  result.durationMs = songs.reduce((sum, song) => sum + (song.trackTimeMillis || 0), 0) || null;
+  result.tracks = songs
+    .sort((a, b) => (a.trackNumber || 0) - (b.trackNumber || 0))
+    .map((song, index) => ({
+      position: Number(song.trackNumber || index + 1),
+      title: song.trackName || '未命名曲目',
+      artist: song.artistName || null,
+      durationMs: song.trackTimeMillis ? Number(song.trackTimeMillis) : null,
+      previewUrl: song.previewUrl || null,
+      isrc: null,
+      id: song.trackId ? String(song.trackId) : null,
+    }));
+  result.dataLevel = result.tracks.length ? '完整（iTunes Search API）' : '基础（iTunes Search API）';
+  if (!collection) result.warnings.push('未获取到专辑主体，当前结果由单曲关联信息推断。');
+
+  if (result.tracks.length) {
+    await enrichIsrc(result.tracks, result.artist);
+    const missingIsrc = result.tracks.filter((track) => !track.isrc).length;
+    if (missingIsrc) {
+      result.warnings.push(`${missingIsrc} 首曲目的 ISRC 未找到（iTunes 不提供 ISRC，已尝试从 Deezer 曲目库匹配）。`);
+      result.sourceApis.push('Deezer ISRC 匹配');
+    } else {
+      result.sourceApis.push('Deezer ISRC 匹配');
+    }
+  }
+  return finalizeResult(result);
+}
+
+/* ---------------- QQ 音乐 ---------------- */
+
+function checkQQApiError(data) {
+  if (!data) throw new Error('接口无返回');
+  if (typeof data.code === 'number' && data.code !== 0) {
+    throw new Error(data.message || `接口错误 ${data.code}`);
+  }
+  return data;
+}
+
+async function qqRequest(path, timeout = 10000) {
+  const url = `https://c.y.qq.com${path}`;
+  try {
+    // QQ 音乐网页接口原生支持 jsonpCallback，浏览器里走 JSONP 最可靠。
+    return checkQQApiError(await jsonp(url, 'jsonpCallback', timeout));
+  } catch (jsonpError) {
+    try {
+      return checkQQApiError(await fetchViaProxies(url));
+    } catch (proxyError) {
+      throw new Error(`JSONP 失败（${jsonpError.message}）；代理也失败（${proxyError.message}）`);
+    }
+  }
+}
+
+function qqArtwork(mid) {
+  if (!mid) return null;
+  return `https://y.gtimg.cn/music/photo_new/T002R800x800M000${mid}_1.jpg`;
+}
+
+function normalizeQQCandidate(album) {
+  const mid = album.albumMID || album.albummid || '';
+  return {
+    platform: 'qq',
+    id: String(album.albumID || mid),
+    title: album.albumName || album.albumname || '未命名专辑',
+    artist: album.singerName || album.singername || null,
+    year: (album.publicTime || album.aDate || '').slice(0, 4) || null,
+    artwork: qqArtwork(mid),
+    url: `https://y.qq.com/n/ryqq/albumDetail/${mid}`,
+  };
+}
+
+async function searchQQ(keyword) {
+  const params = new URLSearchParams({
+    w: keyword,
+    t: '8', // 8 = 专辑
+    p: '1',
+    n: '12',
+    format: 'jsonp',
+  });
+  const data = await qqRequest(`/soso/fcgi-bin/client_search_cp?${params.toString()}`);
+  return (data.data?.album?.list || []).map(normalizeQQCandidate);
+}
+
+function extractQQMid(url) {
+  const pathMatch = url.pathname.match(/\/albumDetail\/([A-Za-z0-9]+)/i)
+    || url.pathname.match(/\/album\/([A-Za-z0-9]+)/i);
+  if (pathMatch) return pathMatch[1];
+  return url.searchParams.get('albummid') || url.searchParams.get('mid') || null;
+}
+
+async function parseQQUrl(url) {
+  const mid = extractQQMid(url);
+  if (!mid) throw new Error('没有从 QQ 音乐链接中识别出专辑 ID');
+
+  const result = baseResult('qq', mid, `https://y.qq.com/n/ryqq/albumDetail/${mid}`);
+  result.sourceApis.push('QQ 音乐公开接口');
+
+  const data = await qqRequest(
+    `/v8/fcg-bin/fcg_v8_album_info_cp.fcg?albummid=${encodeURIComponent(mid)}&platform=yqq&format=jsonp`
+  );
+  const album = data.data || {};
+  const tip = album.albumTips ? String(album.albumTips).replace(/\s+/g, ' ').trim() : '';
+  const albumName = album.name || album.albumname;
+  if (data.code !== 0 || !albumName) {
+    throw new Error(tip || 'QQ 音乐没有返回该专辑，可能是链接无效或版权限制');
+  }
+
+  result.title = albumName || null;
+  result.artist = album.singername || null;
+  result.releaseDate = album.aDate || null;
+  result.artwork = qqArtwork(mid);
+  result.genre = album.genre || null;
+  result.label = album.company || null;
+  if (tip) result.warnings.push(tip);
+
+  const list = album.list || [];
+  result.tracks = list.map((song, index) => ({
+    position: Number(song.belongCD || index + 1),
+    title: song.songname || song.songorig || '未命名曲目',
+    artist: (song.singer || []).map((item) => item.name).filter(Boolean).join(' / ') || album.singername || null,
+    durationMs: song.interval ? Number(song.interval) * 1000 : null,
+    previewUrl: null,
+    isrc: null,
+    id: song.songmid || (song.songid ? String(song.songid) : null),
+  }));
+  result.trackCount = Number(album.total_song_num || album.cur_song_num) || result.tracks.length || null;
+  result.durationMs = result.tracks.reduce((sum, track) => sum + (track.durationMs || 0), 0) || null;
+  result.dataLevel = result.tracks.length ? '完整（QQ 音乐公开接口）' : '基础（QQ 音乐公开接口）';
+
+  if (result.tracks.length) {
+    await enrichIsrc(result.tracks, result.artist);
+    result.sourceApis.push('Deezer ISRC 匹配');
+    const missingIsrc = result.tracks.filter((track) => !track.isrc).length;
+    if (missingIsrc) {
+      result.warnings.push(`${missingIsrc} 首曲目的 ISRC 未找到（已尝试从 Deezer 曲目库按艺术家与曲名匹配）。`);
+    }
+  }
+  return finalizeResult(result);
+}
+
+/* ---------------- 链接解析与搜索 ---------------- */
+
+function detectPlatform(url) {
+  const host = url.hostname.toLowerCase();
+  if (/(^|\.)deezer\.com$/.test(host) || /(^|\.)deezer\.page\.link$/.test(host)) return 'deezer';
+  if (/(^|\.)music\.apple\.com$/.test(host) || /(^|\.)itunes\.apple\.com$/.test(host)) return 'apple_music';
+  if (/(^|\.)y\.qq\.com$/.test(host) || /^(music|www)\.qq\.com$/.test(host)) return 'qq';
+  return null;
+}
+
+function normalizeUrl(raw) {
+  let value = String(raw || '').trim();
+  if (!value) throw new Error('请先粘贴一个专辑链接');
+  if (!/^https?:\/\//i.test(value)) value = `https://${value}`;
+  try {
+    return new URL(value);
+  } catch {
+    throw new Error('链接格式不正确，请检查后重试');
+  }
+}
+
+async function resolveShortUrl(url) {
+  if (!/(^|\.)deezer\.page\.link$/.test(url.hostname.toLowerCase())) return url;
+  try {
+    const response = await fetch(url.toString(), { redirect: 'follow' });
+    if (response.url) return new URL(response.url);
+  } catch {
+    // 继续尝试代理
+  }
+  for (const proxy of CORS_PROXIES) {
+    try {
+      const response = await fetch(proxy.build(url.toString()));
+      const text = await response.text();
+      const match = text.match(/https?:\/\/(?:www\.)?deezer\.com\/[a-z]{0,3}\/?album\/\d+/);
+      if (match) return new URL(match[0]);
+    } catch {
+      // 换下一个代理
+    }
+  }
+  return url;
+}
+
+async function parseUrl(rawUrl) {
+  clearError();
+  result.hidden = true;
+  setBusy(true);
+  try {
+    const normalized = normalizeUrl(rawUrl);
+    const finalUrl = await resolveShortUrl(normalized);
+    const platform = detectPlatform(finalUrl);
+    if (!platform) throw new Error('目前仅支持 Apple Music、Deezer 与 QQ 音乐的专辑链接');
+
+    const parsers = {
+      deezer: parseDeezerUrl,
+      apple_music: parseAppleUrl,
+      qq: parseQQUrl,
+    };
+    const data = await parsers[platform](finalUrl);
+
+    renderResult(data);
+    result.scrollIntoView({ behavior: 'smooth', block: 'start' });
+  } catch (error) {
+    showError(error.message || '解析失败，请稍后重试');
+  } finally {
+    setBusy(false);
+  }
+}
+
+function dedupeCandidates(items) {
+  const seen = new Set();
+  return items.filter((item) => {
+    const key = `${item.platform}:${item.title || ''}:${item.artist || ''}`.toLowerCase();
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
+async function runSearch(keyword) {
+  clearError();
+  result.hidden = true;
+  searchResults.hidden = true;
+  renderWarningList(searchWarnings, []);
+  setBusy(true);
+
+  const selected = platformSelect.value;
+  const platforms = selected === 'all' ? ['deezer', 'apple_music', 'qq'] : [selected];
+  const searchers = {
+    deezer: () => searchDeezer(keyword),
+    apple_music: () => searchApple(keyword, appleRegion?.value || 'us'),
+    qq: () => searchQQ(keyword),
+  };
+
+  const outcomes = await Promise.all(
+    platforms.map(async (platform) => {
+      try {
+        return { platform, items: await searchers[platform]() };
+      } catch (error) {
+        return { platform, items: [], error: error.message };
+      }
+    })
+  );
+
+  const candidates = [];
+  const warnings = [];
+  outcomes.forEach((outcome) => {
+    if (outcome.error) warnings.push(`${PLATFORM_LABELS[outcome.platform]} 搜索失败：${outcome.error}`);
+    else if (!outcome.items.length && outcome.platform === 'deezer') {
+      warnings.push('Deezer 没有找到匹配专辑，可试试英文艺人名，或切换到 Apple Music。');
+    }
+    candidates.push(...outcome.items);
+  });
+
+  const unique = dedupeCandidates(candidates);
+  searchSummary.textContent = `${unique.length} 个候选`;
+  candidateGrid.replaceChildren();
+
+  unique.forEach((candidate) => {
+    const card = document.createElement('button');
+    card.type = 'button';
+    card.className = 'candidate-card';
+    card.addEventListener('click', () => parseUrl(candidate.url));
+
+    const image = document.createElement('img');
+    image.className = 'candidate-cover';
+    image.alt = '';
+    setCover(image, candidate.artwork, '');
+
+    const badge = document.createElement('span');
+    badge.className = `candidate-platform ${candidate.platform}`;
+    badge.textContent = PLATFORM_LABELS[candidate.platform];
+
+    const title = document.createElement('span');
+    title.className = 'candidate-title';
+    title.textContent = candidate.title || '未命名专辑';
+
+    const meta = document.createElement('span');
+    meta.className = 'candidate-meta';
+    meta.textContent = [candidate.artist, candidate.year].filter(Boolean).join(' · ') || '点击查看详情';
+
+    card.append(image, badge, title, meta);
+    candidateGrid.appendChild(card);
+  });
+
+  renderWarningList(searchWarnings, warnings);
+  searchResults.hidden = false;
+  setBusy(false);
+  searchResults.scrollIntoView({ behavior: 'smooth', block: 'start' });
+}
+
+/* ---------------- 接口自检 ---------------- */
+
+async function selfTest() {
+  diagnostics.hidden = false;
+  diagnostics.textContent = '正在检测…';
+  selfTestButton.disabled = true;
+
+  const tests = [
+    {
+      name: 'Deezer 搜索',
+      run: () => deezerRequest('/search/album?q=discovery&limit=1'),
+      count: (data) => (data.data || []).length,
+    },
+    {
+      name: 'iTunes 搜索',
+      run: () => appleRequest('https://itunes.apple.com/search?term=discovery&entity=album&limit=1&country=us'),
+      count: (data) => (data.results || []).length,
+    },
+    {
+      name: 'QQ 音乐搜索',
+      run: () => qqRequest('/soso/fcgi-bin/client_search_cp?w=discovery&t=8&p=1&n=1&format=jsonp'),
+      count: (data) => (data.data?.album?.list || []).length,
+    },
+  ];
+
+  const lines = [];
+  for (const test of tests) {
+    try {
+      const data = await test.run();
+      lines.push(`${test.name}：成功，返回 ${test.count(data)} 条`);
+    } catch (error) {
+      lines.push(`${test.name}：失败，${error.message}`);
+    }
+  }
+  diagnostics.textContent = lines.join('\n');
+  selfTestButton.disabled = false;
+}
+
+/* ---------------- 详情渲染 ---------------- */
+
+function addMetaItem(label, value) {
+  if (value === null || value === undefined || value === '') return;
+  const item = document.createElement('div');
+  item.className = 'meta-item';
+
+  const labelEl = document.createElement('span');
+  labelEl.className = 'meta-label';
+  labelEl.textContent = label;
+
+  const valueEl = document.createElement('span');
+  valueEl.className = 'meta-value';
+  valueEl.textContent = String(value);
+
+  item.append(labelEl, valueEl);
+  metaGrid.appendChild(item);
+}
+
+function renderTracks(tracks) {
+  trackList.replaceChildren();
+  if (!tracks || !tracks.length) {
+    const empty = document.createElement('div');
+    empty.className = 'empty-tracks';
+    empty.textContent = '该接口没有返回曲目列表';
+    trackList.appendChild(empty);
+    trackCountLabel.textContent = '0 首';
+    return;
+  }
+
+  trackCountLabel.textContent = `${tracks.length} 首`;
+  tracks.forEach((track) => {
+    const row = document.createElement('div');
+    row.className = 'track-row';
+
+    const number = document.createElement('span');
+    number.className = 'track-number';
+    number.textContent = pad(track.position || 1);
+
+    const titleWrap = document.createElement('span');
+    titleWrap.className = 'track-title-wrap';
+
+    const title = document.createElement('span');
+    title.className = 'track-title';
+    title.textContent = track.title || '未命名曲目';
+    titleWrap.appendChild(title);
+
+    if (track.isrc) {
+      const isrc = document.createElement('code');
+      isrc.className = 'track-isrc';
+      isrc.textContent = track.isrc;
+      titleWrap.appendChild(isrc);
+    }
+
+    const artist = document.createElement('span');
+    artist.className = 'track-artist';
+    artist.textContent = track.artist || '—';
+
+    const duration = document.createElement('span');
+    duration.className = 'track-duration';
+    duration.textContent = formatDuration(track.durationMs);
+
+    const preview = document.createElement('span');
+    if (track.previewUrl) {
+      const link = document.createElement('a');
+      link.className = 'track-preview';
+      link.href = track.previewUrl;
+      link.target = '_blank';
+      link.rel = 'noopener noreferrer';
+      link.textContent = '试听';
+      preview.appendChild(link);
+    }
+
+    row.append(number, titleWrap, artist, duration, preview);
+    trackList.appendChild(row);
+  });
+}
+
+function renderResult(data) {
+  platformBadge.className = `platform-badge ${data.platform}`;
+  platformBadge.textContent = data.platformLabel || data.platform;
+  dataLevel.textContent = data.dataLevel || '数据来源未知';
+
+  if (data.url) {
+    externalLink.href = data.url;
+    externalLink.hidden = false;
+  } else {
+    externalLink.hidden = true;
+  }
+
+  setCover(cover, data.artwork, data.title ? `${data.title} 专辑封面` : '专辑封面');
+  albumTitle.textContent = data.title || '未识别到专辑标题';
+  albumArtist.textContent = data.artist || '未识别到艺术家';
+
+  metaGrid.replaceChildren();
+  addMetaItem('发行日期', formatDate(data.releaseDate));
+  addMetaItem('曲目数量', data.trackCount ? `${data.trackCount} 首` : null);
+  const isrcCount = (data.tracks || []).filter((track) => track.isrc).length;
+  addMetaItem('ISRC', isrcCount ? `已解析 ${isrcCount}/${data.tracks.length}` : null);
+  addMetaItem('总时长', formatDuration(data.durationMs));
+  addMetaItem('流派', data.genre);
+  addMetaItem('厂牌', data.label);
+  addMetaItem('版权', data.copyright);
+  addMetaItem('数据来源', data.sourceApis?.join(' + '));
+
+  renderWarningList(warningsBox, data.warnings);
+  renderTracks(data.tracks);
+
+  currentData = data;
+  currentJson = JSON.stringify(data, null, 2);
+  jsonOutput.textContent = currentJson;
+  copyButton.textContent = '复制 JSON';
+  copyIsrcButton.disabled = !isrcCount;
+  copyUrlButton.disabled = !data.url;
+  copyTracksButton.disabled = !(data.tracks || []).length;
+  result.hidden = false;
+}
+
+/* ---------------- 事件绑定 ---------------- */
+
+document.querySelectorAll('.mode-tab').forEach((tab) => {
+  tab.addEventListener('click', () => {
+    const mode = tab.dataset.mode;
+    document.querySelectorAll('.mode-tab').forEach((item) => {
+      const active = item === tab;
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-selected', String(active));
+    });
+    linkForm.hidden = mode !== 'link';
+    searchForm.hidden = mode !== 'search';
+    clearError();
+  });
+});
+
+linkForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const value = urlInput.value.trim();
+  if (!value) {
+    showError('请先粘贴一个专辑链接');
+    urlInput.focus();
+    return;
+  }
+  parseUrl(value);
+});
+
+searchForm.addEventListener('submit', (event) => {
+  event.preventDefault();
+  const value = keywordInput.value.trim();
+  if (!value) {
+    showError('请输入搜索关键词');
+    keywordInput.focus();
+    return;
+  }
+  runSearch(value);
+});
+
+document.querySelectorAll('.example-chip').forEach((chip) => {
+  chip.addEventListener('click', () => {
+    urlInput.value = EXAMPLES[chip.dataset.platform] || '';
+    linkForm.hidden = false;
+    searchForm.hidden = true;
+    document.querySelectorAll('.mode-tab').forEach((item) => {
+      const active = item.dataset.mode === 'link';
+      item.classList.toggle('active', active);
+      item.setAttribute('aria-selected', String(active));
+    });
+    urlInput.focus();
+    clearError();
+  });
+});
+
+function updateRegionVisibility() {
+  const show = platformSelect.value === 'all' || platformSelect.value === 'apple_music';
+  appleRegion.hidden = !show;
+}
+
+platformSelect.addEventListener('change', updateRegionVisibility);
+updateRegionVisibility();
+
+selfTestButton.addEventListener('click', selfTest);
+
+function getIsrcText() {
+  return (currentData?.tracks || [])
+    .map((track) => track.isrc)
+    .filter(Boolean)
+    .join('\n');
+}
+
+function getTracksTxt() {
+  return (currentData?.tracks || [])
+    .map((track, index) => {
+      const artist = track.artist || currentData?.artist || '';
+      const title = track.title || '未命名曲目';
+      const name = [artist, title].filter(Boolean).join(' - ');
+      return `${pad(track.position || index + 1)}. ${name} ${formatDuration(track.durationMs)}`;
+    })
+    .join('\n');
+}
+
+async function copyText(text, button, label) {
+  if (!text) return;
+  try {
+    if (!navigator.clipboard) throw new Error('Clipboard API unavailable');
+    await navigator.clipboard.writeText(text);
+  } catch {
+    const textarea = document.createElement('textarea');
+    textarea.value = text;
+    textarea.style.position = 'fixed';
+    textarea.style.opacity = '0';
+    document.body.appendChild(textarea);
+    textarea.select();
+    document.execCommand('copy');
+    textarea.remove();
+  }
+  button.textContent = '已复制 ✓';
+  setTimeout(() => {
+    button.textContent = label;
+  }, 1800);
+}
+
+copyIsrcButton.addEventListener('click', () => copyText(getIsrcText(), copyIsrcButton, '复制全部 ISRC'));
+copyUrlButton.addEventListener('click', () => copyText(currentData?.url || '', copyUrlButton, '复制专辑链接'));
+copyTracksButton.addEventListener('click', () => copyText(getTracksTxt(), copyTracksButton, '复制曲目 TXT'));
+copyButton.addEventListener('click', () => copyText(currentJson, copyButton, '复制 JSON'));
