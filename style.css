@@ -261,6 +261,28 @@ body {
 .token-row { display: flex; gap: 8px; }
 #spotify-token { flex: 1; min-width: 0; height: 38px; font-size: 12px; }
 .token-hint { margin: 8px 0 0 !important; font-size: 11px !important; }
+.steps-lead { margin: 0 0 10px !important; }
+.steps-list {
+  margin: 0 0 12px;
+  padding-left: 20px;
+  color: var(--text-subtle);
+  font-size: 12px;
+  line-height: 1.9;
+}
+.steps-list li { margin: 0; }
+.code-block {
+  margin: 0 0 12px;
+  padding: 10px 12px;
+  border-radius: 8px;
+  background: #eef0f9;
+  color: var(--text-muted);
+  font-family: ui-monospace, SFMono-Regular, Menlo, Consolas, monospace;
+  font-size: 11px;
+  line-height: 1.7;
+  overflow-x: auto;
+  white-space: pre-wrap;
+  word-break: break-all;
+}
 .advanced-body code {
   padding: 1px 5px;
   border-radius: 5px;

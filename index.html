@@ -104,16 +104,44 @@
         </div>
 
         <details class="advanced">
-          <summary>高级：Spotify 访问令牌（可选）</summary>
+          <summary>高级：跨域代理地址（可选）</summary>
           <div class="advanced-body">
-            <p>
-              解析 Spotify 专辑默认会自动获取网页播放器的匿名令牌。若你的网络无法访问
-              <code>open.spotify.com</code>，可在浏览器登录 Spotify 后打开开发者工具的
-              Network 面板，找到 <code>get_access_token</code> 请求，把
-              <code>accessToken</code> 的值粘贴到下面，解析成功率会显著提高。
+            <p class="steps-lead">
+              Spotify、网易云、酷我这些接口不允许 GitHub Pages 页面直接跨域访问。
+              部署一个免费的 Cloudflare Worker 代理后，工具会自动把所有请求转发过去，
+              就不需要手动取令牌了。部署方法见项目里的 <code>cloudflare-worker.js</code>。
             </p>
             <div class="token-row">
+              <input id="proxy-base" type="url" placeholder="https://你的子域.workers.dev" autocomplete="off">
+              <button type="button" id="save-proxy-base" class="secondary-button">保存</button>
+              <button type="button" id="clear-proxy-base" class="secondary-button">清除</button>
+            </div>
+            <p id="proxy-base-hint" class="token-hint">代理地址只保存在本机浏览器；留空则使用浏览器直连。</p>
+          </div>
+        </details>
+
+        <details class="advanced">
+          <summary>高级：Spotify 访问令牌（网络受限时必填）</summary>
+          <div class="advanced-body">
+            <p class="steps-lead">
+              工具会优先直接解析 Spotify 的 embed 页面（通常一次请求就能拿到全部元数据与 ISRC）。
+              只有当 embed 页面被跨域策略挡住时，才需要你手动取一次令牌。令牌约 1 小时过期。
+            </p>
+            <ol class="steps-list">
+              <li>
+                Chrome 打开任意 Spotify 专辑的 embed 页面，形如
+                <code>https://open.spotify.com/embed/album/4LH4d3cOWNNsVw41Gqt2kv</code>
+              </li>
+              <li>按 <code>F12</code> 打开开发者工具，切到 <code>Console</code>（控制台）标签</li>
+              <li>
+                若 Chrome 提示禁止粘贴，先输入 <code>allow pasting</code> 回车解除
+              </li>
+              <li>粘贴下面这行并回车：控制台会显示 <code>FOUND</code> 即表示令牌已复制到剪贴板</li>
+            </ol>
+            <pre class="code-block">(async()=&gt;{const t=await(await fetch(location.href)).text();const m=t.match(/"accessToken"\s*:\s*"([^"]+)"/);if(!m)return console.log('未找到令牌');const tk=m[1];console.log('令牌长度',tk.length);try{await navigator.clipboard.writeText(tk);console.log('已复制到剪贴板');}catch(e){console.log('自动复制失败，请手动复制这串：',tk);}})()</pre>
+            <div class="token-row">
               <input id="spotify-token" type="password" placeholder="留空则使用自动获取的匿名令牌" autocomplete="off">
+              <button type="button" id="paste-spotify-token" class="secondary-button">读剪贴板</button>
               <button type="button" id="save-spotify-token" class="secondary-button">保存</button>
               <button type="button" id="clear-spotify-token" class="secondary-button">清除</button>
             </div>
