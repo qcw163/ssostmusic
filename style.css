@@ -79,6 +79,14 @@ body {
   color: var(--accent);
   font-size: 12px;
   font-weight: 700;
+  text-decoration: none;
+  white-space: nowrap;
+  transition: background 0.18s, color 0.18s;
+}
+
+.mode-pill:hover {
+  background: var(--accent);
+  color: #fff;
 }
 
 .input-card,
@@ -136,8 +144,7 @@ body {
 #url-input,
 #keyword-input,
 #platform-select,
-#apple-region,
-#token-input {
+#apple-region {
   height: 50px;
   padding: 0 16px;
   border: 1px solid var(--border);
@@ -155,14 +162,12 @@ body {
 #apple-region { width: 120px; flex: 0 0 120px; cursor: pointer; }
 
 #url-input::placeholder,
-#keyword-input::placeholder,
-#token-input::placeholder { color: #a4aabd; }
+#keyword-input::placeholder { color: #a4aabd; }
 
 #url-input:focus,
 #keyword-input:focus,
 #platform-select:focus,
-#apple-region:focus,
-#token-input:focus {
+#apple-region:focus {
   border-color: var(--accent);
   background: #fff;
   box-shadow: 0 0 0 4px rgba(85, 88, 232, 0.12);
@@ -259,7 +264,6 @@ body {
 .advanced-body { padding: 12px 14px 14px; }
 .advanced-body p { margin: 0 0 10px; color: var(--text-subtle); font-size: 12px; }
 .token-row { display: flex; gap: 8px; }
-#token-input { flex: 1; min-width: 0; height: 38px; font-size: 12px; }
 
 .diagnostics {
   margin: 12px 0 0;
@@ -550,6 +554,20 @@ body {
 }
 
 .app-footer { margin-top: 26px; text-align: center; color: var(--text-subtle); font-size: 11px; }
+.app-footer p { margin: 0; }
+.footer-line { margin: 0 0 6px !important; }
+.app-footer a { color: var(--accent); font-weight: 600; text-decoration: none; }
+.app-footer a:hover { text-decoration: underline; }
+.footer-disclaimer {
+  margin: 12px auto 0 !important;
+  max-width: 680px;
+  padding-top: 12px;
+  border-top: 1px solid var(--border);
+  color: var(--text-subtle);
+  font-size: 11px;
+  line-height: 1.85;
+  text-align: justify;
+}
 
 @media (max-width: 720px) {
   .page-shell { padding: 28px 16px 24px; }
@@ -573,4 +591,23 @@ body {
   .json-section summary { padding: 14px 18px; }
   #json-output { padding: 0 18px 20px; }
   .search-results { padding: 18px; }
+}
+
+/* 键盘操作时给出清晰的焦点指示，鼠标点击时不显示 */
+:where(button, a, input, select, summary):focus-visible {
+  outline: 2px solid var(--accent);
+  outline-offset: 2px;
+  border-radius: var(--radius-sm);
+}
+
+/* 尊重系统的「减少动态效果」设置 */
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }

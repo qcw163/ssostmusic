@@ -22,7 +22,7 @@
           <p>关键词搜索或粘贴链接，获取 Apple Music / Deezer / QQ 音乐标准化专辑元数据</p>
         </div>
       </div>
-      <span class="mode-pill">静态版 · 可部署 GitHub Pages</span>
+      <a class="mode-pill" href="https://ssost.freeflarum.com/" target="_blank" rel="noopener noreferrer">搜搜原声SSOST</a>
     </header>
 
     <main>
@@ -116,7 +116,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><path d="M12 8h.01"></path>
           </svg>
-          <p>Deezer 使用官方 JSONP 接口，中文关键词会自动尝试繁体和艺人名别名；Apple Music 直连 iTunes API，可切换热门区域；QQ 音乐用网页公开 JSONP 接口解析专辑与曲目。iTunes 与 QQ 音乐不提供 ISRC，已自动用 Deezer 曲目库按艺术家与曲名补齐。支持一键复制全部 ISRC、专辑链接和曲目 TXT。</p>
+          <p>Deezer 使用官方 JSONP 接口（需挂梯），中文关键词会自动尝试繁体和艺人名别名；Apple Music 直连 iTunes API，可切换热门区域；QQ 音乐用网页公开 JSONP 接口解析专辑与曲目。iTunes 与 QQ 音乐不提供 ISRC，已自动用 Deezer 曲目库按艺术家与曲名补齐。支持一键复制全部 ISRC、专辑链接和曲目 TXT。</p>
         </div>
       </section>
 
@@ -179,7 +179,15 @@
     </main>
 
     <footer class="app-footer">
-      <span>纯前端运行 · 无后端 · 数据来自各平台公开接口 · 适合 GitHub Pages 托管</span>
+      <p class="footer-line">纯前端运行 · 无后端 · 数据来自各平台公开接口 · 适合 GitHub Pages 托管</p>
+      <p class="footer-line">
+        <a href="https://ssost.freeflarum.com/" target="_blank" rel="noopener noreferrer">搜搜原声SSOST</a>
+      </p>
+      <p class="footer-disclaimer">
+        免责声明：本工具仅调用各音乐平台的公开接口用于元数据查询与整理，不存储、不下载、不提供任何音频内容，
+        也不用于商业用途。返回的专辑名称、封面、艺人、曲目与 ISRC 等信息均来自第三方平台，
+        其版权与最终解释权归各平台及原作者所有。若权利人认为相关展示不妥，请联系下架。
+      </p>
     </footer>
   </div>
 
