@@ -6,7 +6,6 @@ const EXAMPLES = {
   apple: 'https://music.apple.com/us/album/after-hours/1518220450',
   deezer: 'https://www.deezer.com/album/302127',
   qq: 'https://y.qq.com/n/ryqq/albumDetail/0041WVfh2vtlJE',
-  spotify: 'https://open.spotify.com/album/4LH4d3cOWNNsVw41Gqt2kv',
 };
 
 const PLACEHOLDER =
@@ -28,7 +27,6 @@ const PLATFORM_LABELS = {
   apple_music: 'Apple Music',
   deezer: 'Deezer',
   qq: 'QQ 音乐',
-  spotify: 'Spotify',
 };
 
 let currentJson = '';
@@ -737,492 +735,6 @@ async function parseQQUrl(url) {
   return finalizeResult(result);
 }
 
-/* ---------------- Spotify ---------------- */
-
-const SPOTIFY_TOKEN_ENDPOINT =
-  'https://open.spotify.com/get_access_token?reason=transport&productType=web_player';
-const SPOTIFY_SEARCH_PAGE = 'https://open.spotify.com/search';
-const SPOTIFY_EMBED_BASE = 'https://open.spotify.com/embed';
-
-let spotifyTokenCache = { token: null, clientId: null, expiresAt: 0 };
-
-function readManualSpotifyToken() {
-  try {
-    return (localStorage.getItem('spotify_access_token') || '').trim();
-  } catch {
-    return '';
-  }
-}
-
-function writeManualSpotifyToken(token) {
-  try {
-    if (token) localStorage.setItem('spotify_access_token', token);
-    else localStorage.removeItem('spotify_access_token');
-  } catch {
-    // 隐私模式下可能不可写，忽略即可
-  }
-}
-
-function readProxyBase() {
-  try {
-    return (localStorage.getItem('cors_proxy_base') || '').trim().replace(/\/+$/, '');
-  } catch {
-    return '';
-  }
-}
-
-/**
- * 支持用 URL 参数直接携带代理地址，例如
- *   https://qcw163.github.io/ssostmusic/?proxy=https://album-proxy.xxx.workers.dev
- * 读取后写入本地存储，并从地址栏移除，避免令牌式地址长期留在历史记录里。
- */
-function applyProxyFromUrl() {
-  try {
-    const params = new URLSearchParams(window.location.search);
-    const incoming = (params.get('proxy') || '').trim();
-    if (!incoming) return;
-    writeProxyBase(incoming.replace(/\/+$/, ''));
-    params.delete('proxy');
-    const query = params.toString();
-    const clean = window.location.pathname + (query ? `?${query}` : '') + window.location.hash;
-    window.history.replaceState({}, '', clean);
-    if (proxyBaseHint) {
-      proxyBaseHint.textContent = `已从链接接收代理地址：${incoming}`;
-    }
-  } catch {
-    // 忽略 URL 处理异常
-  }
-}
-
-function writeProxyBase(value) {
-  try {
-    if (value) localStorage.setItem('cors_proxy_base', value);
-    else localStorage.removeItem('cors_proxy_base');
-  } catch {
-    // 隐私模式下可能不可写
-  }
-}
-
-function withProxy(url) {
-  const base = readProxyBase();
-  if (!base) return url;
-  return `${base}/proxy?url=${encodeURIComponent(url)}`;
-}
-
-async function fetchTextFlexible(url, options = {}, timeout = 10000, useProxies = true) {
-  const attempts = [];
-  const proxyBase = readProxyBase();
-
-  // 自建代理优先（能带上 Authorization 头，解决 Spotify 令牌问题）
-  if (proxyBase) {
-    attempts.push(() => proxyFetch(proxyBase, url, options, timeout));
-  }
-  attempts.push(() => directFetch(url, options, timeout));
-
-  let lastError = null;
-  for (const attempt of attempts) {
-    try {
-      return await attempt();
-    } catch (error) {
-      lastError = error;
-    }
-  }
-
-  if (!useProxies) throw new Error(lastError ? lastError.message : '请求失败');
-
-  for (const proxy of CORS_PROXIES) {
-    try {
-      const response = await fetch(proxy.build(url), options);
-      if (!response.ok) continue;
-      const text = await response.text();
-      if (text && !looksLikeErrorPage(text)) return text;
-    } catch {
-      // 换下一个代理
-    }
-  }
-  throw new Error(lastError ? lastError.message : '请求失败');
-}
-
-async function directFetch(url, options, timeout) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
-  const response = await fetch(url, Object.assign({}, options, { signal: controller.signal }));
-  clearTimeout(timer);
-  if (!response.ok) throw new Error(describeHttpError(response.status, url));
-  const text = await response.text();
-  if (looksLikeErrorPage(text)) throw new Error(describeErrorPage(text));
-  return text;
-}
-
-async function proxyFetch(base, url, options, timeout) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), timeout);
-  const response = await fetch(withProxy(url), Object.assign({}, options, { signal: controller.signal }));
-  clearTimeout(timer);
-  if (!response.ok) throw new Error(`代理返回 HTTP ${response.status}`);
-  const text = await response.text();
-  if (looksLikeErrorPage(text)) throw new Error(describeErrorPage(text));
-  return text;
-}
-
-function describeHttpError(status, url) {
-  if (status === 403) {
-    return `HTTP 403 拒绝访问（${url.includes('get_access_token') ? 'Spotify 要求同站 Cookie，跨域页面无法自动获取令牌' : '被目标站点拒绝'}）`;
-  }
-  if (status === 429) return 'HTTP 429 请求过于频繁，被限流了';
-  return `HTTP ${status}`;
-}
-
-function looksLikeErrorPage(text) {
-  const head = (text || '').trim().slice(0, 60).toLowerCase();
-  // Spotify / S3 风格错误页是 XML
-  if (head.startsWith('<?xml')) return true;
-  // HTML 只在明确是错误页时才算（正常页面如 embed 页、搜索页都是 HTML）
-  if (head.startsWith('<!doctype html') || head.startsWith('<html')) {
-    const sample = (text || '').slice(0, 4000).toLowerCase();
-    return (
-      sample.includes('<code>accessdenied</code>') ||
-      sample.includes('<code>access denied</code>') ||
-      /<title>[^<]*error[^<]*<\/title>/.test(sample)
-    );
-  }
-  return false;
-}
-
-function describeErrorPage(text) {
-  const head = (text || '').trim().slice(0, 200);
-  const codeMatch = head.match(/<Code>(\w+)<\/Code>/);
-  const messageMatch = head.match(/<Message>([^<]+)<\/Message>/);
-  if (codeMatch) {
-    return `接口返回了错误页（${codeMatch[1]}${messageMatch ? ' ' + messageMatch[1] : ''}），说明请求已到达对方服务器但被拒绝`;
-  }
-  return '接口返回了 HTML 错误页而不是数据';
-}
-
-async function fetchJsonFlexible(url, options = {}, timeout = 10000, useProxies = true) {
-  const text = await fetchTextFlexible(url, options, timeout, useProxies);
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error('返回内容不是有效 JSON');
-  }
-}
-
-function extractEmbedToken(html) {
-  const match = html.match(/"accessToken"\s*:\s*"([^"]+)"/);
-  return match ? match[1] : null;
-}
-
-function extractEmbedEntity(html) {
-  const match = html.match(/<script[^>]*id="__NEXT_DATA__"[^>]*>([\s\S]*?)<\/script>/i);
-  if (!match) return null;
-  try {
-    const data = JSON.parse(match[1]);
-    return data?.props?.pageProps?.state?.data?.entity || null;
-  } catch {
-    return null;
-  }
-}
-
-function embedTrackList(entity) {
-  if (!entity) return [];
-  const list =
-    entity.trackList ||
-    entity.tracklist ||
-    entity.tracks ||
-    (entity.visualIdentity && entity.visualIdentity.tracks) ||
-    [];
-  return Array.isArray(list) ? list : [];
-}
-
-function normalizeEmbedTrack(track, index, fallbackArtist) {
-  const artists = track.artists || track.artist;
-  const names = Array.isArray(artists)
-    ? artists.map((item) => (typeof item === 'string' ? item : item && item.name)).filter(Boolean)
-    : artists && artists.name
-      ? [artists.name]
-      : [];
-  const duration = track.duration || track.duration_ms || track.durationMs;
-  return {
-    position: track.trackNumber || track.track_number || track.index || index + 1,
-    title: track.title || track.name || '未命名曲目',
-    artist: names.length ? names.join(' / ') : fallbackArtist || null,
-    durationMs: duration ? Number(duration) : null,
-    previewUrl: (track.audioPreview && track.audioPreview.url) || track.previewUrl || null,
-    isrc: track.isrc || (track.external_ids && track.external_ids.isrc) || null,
-    id: track.id || (track.uri ? String(track.uri).split(':').pop() : null),
-    discNumber: track.discNumber || track.disc_number || null,
-  };
-}
-
-async function fetchSpotifyEmbed(albumId) {
-  const url = `${SPOTIFY_EMBED_BASE}/album/${albumId}`;
-  const html = await fetchTextFlexible(url, {}, 10000);
-  return { html, entity: extractEmbedEntity(html), token: extractEmbedToken(html) };
-}
-
-async function resolveSpotifyToken() {
-  const manual = readManualSpotifyToken();
-  if (manual) return { token: manual, clientId: null, source: '手动输入' };
-
-  if (spotifyTokenCache.token && Date.now() < spotifyTokenCache.expiresAt) {
-    return Object.assign({}, spotifyTokenCache, { source: '缓存' });
-  }
-
-  // 方式一：从 embed 页面引导匿名令牌（2026 年 Spotify 的实际做法）
-  try {
-    const embed = await fetchSpotifyEmbed('4LH4d3cOWNNsVw41Gqt2kv');
-    if (embed.token) {
-      spotifyTokenCache = { token: embed.token, clientId: null, expiresAt: Date.now() + 1800000 };
-      return Object.assign({}, spotifyTokenCache, { source: 'embed 页面匿名令牌' });
-    }
-  } catch {
-    // 继续尝试下一条路径
-  }
-
-  // 方式二：旧的 Web Player 令牌端点（多数情况下已返回 403）
-  try {
-    const data = await fetchJsonFlexible(SPOTIFY_TOKEN_ENDPOINT, {}, 5000, false);
-    if (data && data.accessToken) {
-      const expiresAt = data.accessTokenExpirationTimestampMs || Date.now() + 1800000;
-      spotifyTokenCache = { token: data.accessToken, clientId: data.clientId || null, expiresAt };
-      return Object.assign({}, spotifyTokenCache, { source: 'Web Player 匿名令牌' });
-    }
-  } catch {
-    // 继续尝试下一条路径
-  }
-
-  // 方式三：从 Spotify 搜索页的服务端渲染内容里提取内嵌令牌
-  try {
-    const html = await fetchTextFlexible(SPOTIFY_SEARCH_PAGE, {}, 8000);
-    const tokenMatch = html.match(/"accessToken"\s*:\s*"([^"]+)"/);
-    const clientMatch = html.match(/"clientId"\s*:\s*"([^"]+)"/);
-    if (tokenMatch) {
-      spotifyTokenCache = {
-        token: tokenMatch[1],
-        clientId: clientMatch ? clientMatch[1] : null,
-        expiresAt: Date.now() + 900000,
-      };
-      return Object.assign({}, spotifyTokenCache, { source: '页面内嵌令牌' });
-    }
-  } catch {
-    // 走手动流程
-  }
-
-  throw new Error(
-    'Spotify 的 embed 页面无法跨域读取，自动解析失败。' +
-      '请在浏览器打开 https://open.spotify.com/embed/album/<专辑ID> 后按 F12 打开控制台，执行 ' +
-      '(async()=>{const t=await(await fetch(location.href)).text();const m=t.match(/"accessToken"\\s*:\\s*"([^"]+)"/);' +
-      'if(!m)return console.log("未找到令牌");const tk=m[1];console.log("令牌长度",tk.length);' +
-      'try{await navigator.clipboard.writeText(tk);console.log("已复制到剪贴板");}catch(e){console.log("自动复制失败，请手动复制这串：",tk);}})() ' +
-      '把令牌复制出来，再粘贴到下方「Spotify 访问令牌」输入框。'
-  );
-}
-
-async function spotifyApi(path) {
-  const token = await resolveSpotifyToken();
-  const url = `https://api.spotify.com/v1${path}`;
-  const headers = { Authorization: `Bearer ${token.token}` };
-  const proxyBase = readProxyBase();
-  let lastError = null;
-
-  // 自建代理优先：能透传 Authorization 头，直连拿不到令牌时也能工作
-  const attempts = [];
-  if (proxyBase) attempts.push(() => spotifyFetch(withProxy(url), headers));
-  attempts.push(() => spotifyFetch(url, headers));
-
-  for (const attempt of attempts) {
-    try {
-      return await attempt();
-    } catch (error) {
-      lastError = error;
-      if (error.message.includes('令牌已失效')) throw error;
-    }
-  }
-
-  for (const proxy of CORS_PROXIES) {
-    try {
-      const response = await fetch(proxy.build(url), { headers });
-      if (!response.ok) continue;
-      return await response.json();
-    } catch {
-      // 换下一个代理
-    }
-  }
-  throw lastError || new Error('Spotify 接口请求失败');
-}
-
-async function spotifyFetch(url, headers) {
-  const controller = new AbortController();
-  const timer = setTimeout(() => controller.abort(), 12000);
-  const response = await fetch(url, { headers, signal: controller.signal });
-  clearTimeout(timer);
-  if (response.status === 401) {
-    spotifyTokenCache = { token: null, clientId: null, expiresAt: 0 };
-    throw new Error('Spotify 令牌已失效或无权限，请重新获取或粘贴新的 Token');
-  }
-  if (response.status === 403) {
-    throw new Error('HTTP 403：Spotify 拒绝了该令牌（embed 页令牌只能用于播放器接口）');
-  }
-  if (!response.ok) throw new Error(`Spotify 接口返回 HTTP ${response.status}`);
-  return await response.json();
-}
-
-function extractSpotifyAlbumId(url) {
-  const pathMatch = url.pathname.match(/\/album\/([A-Za-z0-9]+)/i);
-  if (pathMatch) return pathMatch[1];
-  const param = url.searchParams.get('id') || url.searchParams.get('album');
-  if (param && /^[A-Za-z0-9]+$/.test(param)) return param;
-  const uri = url.searchParams.get('uri') || '';
-  const uriMatch = uri.match(/album:([A-Za-z0-9]+)/i);
-  if (uriMatch) return uriMatch[1];
-  return null;
-}
-
-function spotifyArtwork(images, size = 640) {
-  if (!images) return null;
-  const list = Array.isArray(images) ? images : [images];
-  if (!list.length) return null;
-  const sorted = list.slice().sort((a, b) => (b.width || 0) - (a.width || 0));
-  const best = sorted[0];
-  const rawUrl = best && (best.url || best.uri || best.src);
-  if (!rawUrl) return null;
-  return String(rawUrl).replace(/\/\d+$/, `/${size}`);
-}
-
-function spotifyArtistName(artists, fallback) {
-  const list = Array.isArray(artists) ? artists : artists ? [artists] : [];
-  const names = list
-    .map((item) => (typeof item === 'string' ? item : item && item.name))
-    .filter(Boolean);
-  return names.length ? names.join(' / ') : fallback || null;
-}
-
-async function parseSpotifyUrl(url) {
-  const albumId = extractSpotifyAlbumId(url);
-  if (!albumId) throw new Error('没有从 Spotify 链接中识别出专辑 ID');
-
-  const canonical = `https://open.spotify.com/album/${albumId}`;
-  const result = baseResult('spotify', albumId, canonical);
-
-  // 快速路径：embed 页面自带服务端渲染的专辑数据，含曲目时无需任何令牌
-  let embedEntity = null;
-  try {
-    const embed = await fetchSpotifyEmbed(albumId);
-    embedEntity = embed.entity;
-    if (embed.token && !readManualSpotifyToken()) {
-      spotifyTokenCache = { token: embed.token, clientId: null, expiresAt: Date.now() + 1800000 };
-    }
-    if (embedEntity) {
-      result.sourceApis.push('Spotify Embed 页面数据');
-      const embedTracks = embedTrackList(embedEntity);
-      if (embedTracks.length) {
-        const artist = spotifyArtistName(embedEntity.artists);
-        result.title = embedEntity.title || embedEntity.name || null;
-        result.artist = artist;
-        result.releaseDate =
-          (embedEntity.releaseDate && (embedEntity.releaseDate.isoString || embedEntity.releaseDate.date)) ||
-          embedEntity.releaseDate ||
-          null;
-        result.artwork = spotifyArtwork(embedEntity.visualIdentity && embedEntity.visualIdentity.image);
-        result.tracks = embedTracks.map((track, index) => normalizeEmbedTrack(track, index, artist));
-        result.trackCount = embedEntity.trackCount || result.tracks.length || null;
-        result.durationMs = result.tracks.reduce((sum, track) => sum + (track.durationMs || 0), 0) || null;
-        result.dataLevel = '完整（Spotify Embed SSR）';
-        return finalizeResult(result);
-      }
-    }
-  } catch {
-    // embed 页面读不到就继续走 Web API
-  }
-
-  result.sourceApis.push('Spotify Web API');
-
-  let album;
-  try {
-    album = await spotifyApi(`/albums/${albumId}`);
-  } catch (error) {
-    // 降级：oEmbed 至少能拿到标题与封面
-    try {
-      const oembedUrl = `https://open.spotify.com/oembed?url=${encodeURIComponent(canonical)}&format=json`;
-      const oembed = await fetchJsonFlexible(oembedUrl, {}, 10000);
-      const rawTitle = String(oembed.title || '').replace(/\s*-\s*Spotify\s*$/i, '');
-      const pieces = rawTitle.split(/\s+-\s+/);
-      result.title = pieces[0] || rawTitle || null;
-      result.artist =
-        pieces.length > 1
-          ? pieces.slice(1).join(' - ')
-          : oembed.author_name || oembed.author || null;
-      result.artwork = oembed.thumbnail_url || null;
-      result.dataLevel = '基础（Spotify oEmbed）';
-      result.sourceApis.push('Spotify oEmbed');
-      result.warnings.push(
-        `Spotify Web API 不可用（${error.message}），当前仅返回标题与封面，没有曲目与 ISRC。`
-      );
-      return finalizeResult(result);
-    } catch (fallbackError) {
-      throw new Error(`${error.message}；oEmbed 降级也失败（${fallbackError.message}）`);
-    }
-  }
-
-  result.title = album.name || null;
-  result.artist = spotifyArtistName(album.artists);
-  result.releaseDate = album.release_date || null;
-  result.artwork = spotifyArtwork(album.images);
-  result.genre = (album.genres || []).join(', ') || null;
-  result.label = album.label || null;
-  result.copyright = (album.copyrights || [])
-    .map((item) => item.text)
-    .filter(Boolean)
-    .join(' / ') || null;
-  result.albumType = album.album_type || null;
-
-  const items = [];
-  let offset = 0;
-  let page = null;
-  do {
-    page = await spotifyApi(`/albums/${albumId}/tracks?limit=50&offset=${offset}`);
-    items.push(...(page.items || []));
-    offset += (page.items || []).length;
-    if (!page.next || !page.items || !page.items.length) break;
-  } while (offset < (album.total_tracks || 0) && items.length < 500);
-
-  result.tracks = items.map((item, index) => ({
-    position: item.track_number || index + 1,
-    title: item.name || '未命名曲目',
-    artist: spotifyArtistName(item.artists, result.artist),
-    durationMs: item.duration_ms || null,
-    previewUrl: null,
-    isrc: (item.external_ids && item.external_ids.isrc) || null,
-    id: item.id || null,
-    discNumber: item.disc_number || null,
-  }));
-  result.trackCount = album.total_tracks || result.tracks.length || null;
-  result.durationMs = result.tracks.reduce((sum, track) => sum + (track.durationMs || 0), 0) || null;
-  result.dataLevel = result.tracks.length ? '完整（Spotify Web API）' : '基础（Spotify Web API）';
-
-  const missingIsrc = result.tracks.filter((track) => !track.isrc).length;
-  if (missingIsrc) {
-    result.warnings.push(`${missingIsrc} 首曲目没有 ISRC（Spotify 本地发行曲目常见这种情况）。`);
-  }
-  return finalizeResult(result);
-}
-
-async function searchSpotify(keyword) {
-  const data = await spotifyApi(`/search?q=${encodeURIComponent(keyword)}&type=album&limit=12`);
-  return (data.albums && data.albums.items ? data.albums.items : []).map((item) => ({
-    platform: 'spotify',
-    id: item.id,
-    title: item.name || '未命名专辑',
-    artist: spotifyArtistName(item.artists),
-    year: (item.release_date || '').slice(0, 4) || null,
-    artwork: spotifyArtwork(item.images, 300),
-    url:
-      (item.external_urls && item.external_urls.spotify) ||
-      `https://open.spotify.com/album/${item.id}`,
-  }));
-}
-
 /* ---------------- 链接解析与搜索 ---------------- */
 
 function detectPlatform(url) {
@@ -1230,17 +742,12 @@ function detectPlatform(url) {
   if (/(^|\.)deezer\.com$/.test(host) || /(^|\.)deezer\.page\.link$/.test(host)) return 'deezer';
   if (/(^|\.)music\.apple\.com$/.test(host) || /(^|\.)itunes\.apple\.com$/.test(host)) return 'apple_music';
   if (/(^|\.)y\.qq\.com$/.test(host) || /^(music|www)\.qq\.com$/.test(host)) return 'qq';
-  if (/(^|\.)open\.spotify\.com$/.test(host) || /(^|\.)spotify\.com$/.test(host) || /(^|\.)spot\.lnk\.to$/.test(host)) {
-    return 'spotify';
-  }
   return null;
 }
 
 function normalizeUrl(raw) {
   let value = String(raw || '').trim();
   if (!value) throw new Error('请先粘贴一个专辑链接');
-  const spotifyUri = value.match(/^spotify:album:([A-Za-z0-9]+)/i);
-  if (spotifyUri) return new URL(`https://open.spotify.com/album/${spotifyUri[1]}`);
   if (!/^https?:\/\//i.test(value)) value = `https://${value}`;
   try {
     return new URL(value);
@@ -1278,13 +785,12 @@ async function parseUrl(rawUrl) {
     const normalized = normalizeUrl(rawUrl);
     const finalUrl = await resolveShortUrl(normalized);
     const platform = detectPlatform(finalUrl);
-    if (!platform) throw new Error('目前仅支持 Apple Music、Deezer、QQ 音乐与 Spotify 的专辑链接');
+    if (!platform) throw new Error('目前仅支持 Apple Music、Deezer 与 QQ 音乐的专辑链接');
 
     const parsers = {
       deezer: parseDeezerUrl,
       apple_music: parseAppleUrl,
       qq: parseQQUrl,
-      spotify: parseSpotifyUrl,
     };
     const data = await parsers[platform](finalUrl);
 
@@ -1315,12 +821,11 @@ async function runSearch(keyword) {
   setBusy(true);
 
   const selected = platformSelect.value;
-  const platforms = selected === 'all' ? ['deezer', 'apple_music', 'qq', 'spotify'] : [selected];
+  const platforms = selected === 'all' ? ['deezer', 'apple_music', 'qq'] : [selected];
   const searchers = {
     deezer: () => searchDeezer(keyword),
     apple_music: () => searchApple(keyword, appleRegion?.value || 'us'),
     qq: () => searchQQ(keyword),
-    spotify: () => searchSpotify(keyword),
   };
 
   const outcomes = await Promise.all(
@@ -1336,13 +841,8 @@ async function runSearch(keyword) {
   const candidates = [];
   const warnings = [];
   outcomes.forEach((outcome) => {
-    if (outcome.error) {
-      if (outcome.platform === 'spotify') {
-        warnings.push('Spotify 搜索不可用：未取得访问令牌。可在下方粘贴自己的 Access Token 后重试。');
-      } else {
-        warnings.push(`${PLATFORM_LABELS[outcome.platform]} 搜索失败：${outcome.error}`);
-      }
-    } else if (!outcome.items.length && outcome.platform === 'deezer') {
+    if (outcome.error) warnings.push(`${PLATFORM_LABELS[outcome.platform]} 搜索失败：${outcome.error}`);
+    else if (!outcome.items.length && outcome.platform === 'deezer') {
       warnings.push('Deezer 没有找到匹配专辑，可试试英文艺人名，或切换到 Apple Music。');
     }
     candidates.push(...outcome.items);
@@ -1407,11 +907,6 @@ async function selfTest() {
       name: 'QQ 音乐搜索',
       run: () => qqRequest('/soso/fcgi-bin/client_search_cp?w=discovery&t=8&p=1&n=1&format=jsonp'),
       count: (data) => (data.data?.album?.list || []).length,
-    },
-    {
-      name: 'Spotify 令牌与专辑',
-      run: () => spotifyApi('/albums/4LH4d3cOWNNsVw41Gqt2kv'),
-      count: (data) => (data.tracks ? data.tracks.total : 0),
     },
   ];
 
@@ -1651,101 +1146,4 @@ async function copyText(text, button, label) {
 copyIsrcButton.addEventListener('click', () => copyText(getIsrcText(), copyIsrcButton, '复制全部 ISRC'));
 copyUrlButton.addEventListener('click', () => copyText(currentData?.url || '', copyUrlButton, '复制专辑链接'));
 copyTracksButton.addEventListener('click', () => copyText(getTracksTxt(), copyTracksButton, '复制曲目 TXT'));
-
-const spotifyTokenInput = document.getElementById('spotify-token');
-const saveSpotifyTokenButton = document.getElementById('save-spotify-token');
-const clearSpotifyTokenButton = document.getElementById('clear-spotify-token');
-const pasteSpotifyTokenButton = document.getElementById('paste-spotify-token');
-const spotifyTokenHint = document.getElementById('spotify-token-hint');
-
-if (spotifyTokenInput) {
-  spotifyTokenInput.value = readManualSpotifyToken();
-}
-
-if (saveSpotifyTokenButton) {
-  saveSpotifyTokenButton.addEventListener('click', () => {
-    const token = spotifyTokenInput.value.trim();
-    writeManualSpotifyToken(token);
-    spotifyTokenCache = { token: null, clientId: null, expiresAt: 0 };
-    if (spotifyTokenHint) {
-      spotifyTokenHint.textContent = token
-        ? '已保存到本机浏览器，下次解析 Spotify 会优先使用它。'
-        : '已清除保存的令牌。';
-    }
-    saveSpotifyTokenButton.textContent = '已保存 ✓';
-    setTimeout(() => {
-      saveSpotifyTokenButton.textContent = '保存';
-    }, 1800);
-  });
-}
-
-if (clearSpotifyTokenButton) {
-  clearSpotifyTokenButton.addEventListener('click', () => {
-    writeManualSpotifyToken('');
-    spotifyTokenInput.value = '';
-    spotifyTokenCache = { token: null, clientId: null, expiresAt: 0 };
-    if (spotifyTokenHint) spotifyTokenHint.textContent = '已清除保存的令牌。';
-  });
-}
-
-if (pasteSpotifyTokenButton) {
-  pasteSpotifyTokenButton.addEventListener('click', async () => {
-    if (!navigator.clipboard || !navigator.clipboard.readText) {
-      if (spotifyTokenHint) spotifyTokenHint.textContent = '当前浏览器不允许读取剪贴板，请手动粘贴。';
-      return;
-    }
-    try {
-      const text = (await navigator.clipboard.readText()).trim();
-      if (!text) {
-        if (spotifyTokenHint) spotifyTokenHint.textContent = '剪贴板是空的。';
-        return;
-      }
-      spotifyTokenInput.value = text;
-      if (spotifyTokenHint) {
-        spotifyTokenHint.textContent = `已从剪贴板读取 ${text.length} 个字符，确认无误后点「保存」。`;
-      }
-    } catch {
-      if (spotifyTokenHint) spotifyTokenHint.textContent = '读取剪贴板失败，请手动粘贴或检查浏览器权限。';
-    }
-  });
-}
-
-const proxyBaseInput = document.getElementById('proxy-base');
-const saveProxyBaseButton = document.getElementById('save-proxy-base');
-const clearProxyBaseButton = document.getElementById('clear-proxy-base');
-const proxyBaseHint = document.getElementById('proxy-base-hint');
-
-if (proxyBaseInput) {
-  proxyBaseInput.value = readProxyBase();
-}
-
-applyProxyFromUrl();
-
-if (proxyBaseInput) {
-  proxyBaseInput.value = readProxyBase();
-}
-
-if (saveProxyBaseButton) {
-  saveProxyBaseButton.addEventListener('click', () => {
-    const value = proxyBaseInput.value.trim().replace(/\/+$/, '');
-    writeProxyBase(value);
-    if (proxyBaseHint) {
-      proxyBaseHint.textContent = value
-        ? `已保存代理地址：${value}，下次解析会优先走代理。`
-        : '已清除代理地址，将使用浏览器直连。';
-    }
-    saveProxyBaseButton.textContent = '已保存 ✓';
-    setTimeout(() => {
-      saveProxyBaseButton.textContent = '保存';
-    }, 1800);
-  });
-}
-
-if (clearProxyBaseButton) {
-  clearProxyBaseButton.addEventListener('click', () => {
-    writeProxyBase('');
-    proxyBaseInput.value = '';
-    if (proxyBaseHint) proxyBaseHint.textContent = '已清除代理地址，将使用浏览器直连。';
-  });
-}
 copyButton.addEventListener('click', () => copyText(currentJson, copyButton, '复制 JSON'));
