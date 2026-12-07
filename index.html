@@ -19,7 +19,7 @@
         </div>
         <div>
           <h1>专辑元数据解析</h1>
-          <p>关键词搜索或粘贴链接，获取 Apple Music / Deezer / QQ 音乐标准化专辑元数据</p>
+          <p>关键词搜索或粘贴链接，获取 Apple Music / Deezer / QQ 音乐 / Spotify 标准化专辑元数据</p>
         </div>
       </div>
       <span class="mode-pill">静态版 · 可部署 GitHub Pages</span>
@@ -70,6 +70,7 @@
               <option value="apple_music">Apple Music</option>
               <option value="deezer">Deezer</option>
               <option value="qq">QQ 音乐</option>
+              <option value="spotify">Spotify</option>
             </select>
             <select id="apple-region" aria-label="Apple Music 搜索区域">
               <option value="us">美国</option>
@@ -99,7 +100,26 @@
           <button type="button" class="example-chip" data-platform="apple">Apple Music</button>
           <button type="button" class="example-chip" data-platform="deezer">Deezer</button>
           <button type="button" class="example-chip" data-platform="qq">QQ 音乐</button>
+          <button type="button" class="example-chip" data-platform="spotify">Spotify</button>
         </div>
+
+        <details class="advanced">
+          <summary>高级：Spotify 访问令牌（可选）</summary>
+          <div class="advanced-body">
+            <p>
+              解析 Spotify 专辑默认会自动获取网页播放器的匿名令牌。若你的网络无法访问
+              <code>open.spotify.com</code>，可在浏览器登录 Spotify 后打开开发者工具的
+              Network 面板，找到 <code>get_access_token</code> 请求，把
+              <code>accessToken</code> 的值粘贴到下面，解析成功率会显著提高。
+            </p>
+            <div class="token-row">
+              <input id="spotify-token" type="password" placeholder="留空则使用自动获取的匿名令牌" autocomplete="off">
+              <button type="button" id="save-spotify-token" class="secondary-button">保存</button>
+              <button type="button" id="clear-spotify-token" class="secondary-button">清除</button>
+            </div>
+            <p id="spotify-token-hint" class="token-hint">令牌只保存在本机浏览器，不会发送到任何服务器。</p>
+          </div>
+        </details>
 
         <details class="advanced">
           <summary>诊断：检查接口连通性</summary>
@@ -116,7 +136,7 @@
           <svg viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round" aria-hidden="true">
             <circle cx="12" cy="12" r="9"></circle><path d="M12 11v5"></path><path d="M12 8h.01"></path>
           </svg>
-          <p>Deezer 使用官方 JSONP 接口，中文关键词会自动尝试繁体和艺人名别名；Apple Music 直连 iTunes API，可切换热门区域；QQ 音乐用网页公开 JSONP 接口解析专辑与曲目。iTunes 与 QQ 音乐不提供 ISRC，已自动用 Deezer 曲目库按艺术家与曲名补齐。支持一键复制全部 ISRC、专辑链接和曲目 TXT。</p>
+          <p>Deezer 使用官方 JSONP 接口，中文关键词会自动尝试繁体和艺人名别名；Apple Music 直连 iTunes API，可切换热门区域；QQ 音乐用网页公开 JSONP 接口解析专辑与曲目；Spotify 通过网页播放器匿名令牌调用官方 Web API，可直接取得曲目与 ISRC。iTunes 与 QQ 音乐不提供 ISRC，已自动用 Deezer 曲目库按艺术家与曲名补齐。支持一键复制全部 ISRC、专辑链接和曲目 TXT。</p>
         </div>
       </section>
 

@@ -137,7 +137,7 @@ body {
 #keyword-input,
 #platform-select,
 #apple-region,
-#token-input {
+#spotify-token {
   height: 50px;
   padding: 0 16px;
   border: 1px solid var(--border);
@@ -156,13 +156,13 @@ body {
 
 #url-input::placeholder,
 #keyword-input::placeholder,
-#token-input::placeholder { color: #a4aabd; }
+#spotify-token::placeholder { color: #a4aabd; }
 
 #url-input:focus,
 #keyword-input:focus,
 #platform-select:focus,
 #apple-region:focus,
-#token-input:focus {
+#spotify-token:focus {
   border-color: var(--accent);
   background: #fff;
   box-shadow: 0 0 0 4px rgba(85, 88, 232, 0.12);
@@ -259,7 +259,15 @@ body {
 .advanced-body { padding: 12px 14px 14px; }
 .advanced-body p { margin: 0 0 10px; color: var(--text-subtle); font-size: 12px; }
 .token-row { display: flex; gap: 8px; }
-#token-input { flex: 1; min-width: 0; height: 38px; font-size: 12px; }
+#spotify-token { flex: 1; min-width: 0; height: 38px; font-size: 12px; }
+.token-hint { margin: 8px 0 0 !important; font-size: 11px !important; }
+.advanced-body code {
+  padding: 1px 5px;
+  border-radius: 5px;
+  background: #eef0f9;
+  color: var(--text-muted);
+  font-size: 11px;
+}
 
 .diagnostics {
   margin: 12px 0 0;
@@ -345,6 +353,7 @@ body {
 .candidate-platform.apple_music { background: #fa586a; }
 .candidate-platform.deezer { background: #a238ff; }
 .candidate-platform.qq { background: #2cb577; }
+.candidate-platform.spotify { background: #1db954; }
 
 .candidate-title {
   font-size: 13px;
@@ -384,6 +393,7 @@ body {
 .platform-badge.deezer { background: #a238ff; }
 .platform-badge.apple_music { background: #fa586a; }
 .platform-badge.qq { background: #2cb577; }
+.platform-badge.spotify { background: #1db954; }
 
 .data-level {
   padding: 5px 10px;
